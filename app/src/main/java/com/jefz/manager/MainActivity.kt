@@ -83,6 +83,17 @@ fun Home() {
             confirmButton = { TextButton(onClick = { crash = null }) { Text("Tutup") } }
         )
     }
+    val history = remember { mutableStateListOf<Int>() }
+    fun go(i: Int) {
+        if (i == tab) return
+        history.add(tab)
+        if (history.size > 20) history.removeAt(0)
+        tab = i
+    }
+    // Back: kembali ke halaman/tab sebelumnya, bukan langsung keluar. Keluar hanya dari tab Storage paling awal.
+    BackHandler(enabled = history.isNotEmpty() || tab != 0) {
+        if (history.isNotEmpty()) tab = history.removeAt(history.lastIndex) else tab = 0
+    }
     val tabs = listOf("📂" to "Storage", "🔍" to "Detektor", "👆" to "Swipe", "🧹" to "Bersih", "🧰" to "Alat")
 
     if (showBin) {
@@ -92,17 +103,17 @@ fun Home() {
         Scaffold(bottomBar = {
             NavigationBar {
                 tabs.forEachIndexed { i, t ->
-                    NavigationBarItem(selected = tab == i, onClick = { tab = i }, icon = { Text(t.first) }, label = { Text(t.second) })
+                    NavigationBarItem(selected = tab == i, onClick = { go(i) }, icon = { Text(t.first) }, label = { Text(t.second) })
                 }
             }
         }) { pad ->
             Box(Modifier.padding(pad).fillMaxSize()) {
                 when (tab) {
-                    0 -> BrowserScreen(browse, { browse = it }, { swipeReq = it; tab = 2 })
+                    0 -> BrowserScreen(browse, { browse = it }, { swipeReq = it; go(2) })
                     1 -> DetectorScreen()
                     2 -> SwipeScreen(openBin = { showBin = true }, req = swipeReq, onReqDone = { swipeReq = null })
                     3 -> CleanScreen()
-                    else -> ToolsScreen({ showBin = true }) { p -> browse = p; tab = 0 }
+                    else -> ToolsScreen({ showBin = true }) { p -> browse = p; go(0) }
                 }
             }
         }

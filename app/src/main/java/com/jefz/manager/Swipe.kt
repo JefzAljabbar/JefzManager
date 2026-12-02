@@ -3,7 +3,15 @@ package com.jefz.manager
 import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.positionChanged
+import coil.request.ImageRequest
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -188,6 +196,7 @@ fun SwipeScreen(openBin: () -> Unit, req: String?, onReqDone: () -> Unit, vm: Sw
             fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp)
         )
         Text("⬆ geser atas = HAPUS    ⬇ geser bawah = SIMPAN", fontSize = 11.sp)
+        Text("🔍 cubit 2 jari / ketuk 2x = zoom (saat zoom, 1 jari = geser gambar)", fontSize = 10.sp)
         Box(Modifier.weight(1f).fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
             val m = vm.cur
             when {
@@ -236,6 +245,8 @@ fun SwipeScreen(openBin: () -> Unit, req: String?, onReqDone: () -> Unit, vm: Sw
 @Composable
 private fun SwipeCard(m: Media, vm: SwipeVM, app: Context, loader: ImageLoader) {
     var dy by remember(m.path) { mutableFloatStateOf(0f) }
+    var scale by remember(m.path) { mutableFloatStateOf(1f) }
+    var off by remember(m.path) { mutableStateOf(Offset.Zero) }
     val thr = with(LocalDensity.current) { 110.dp.toPx() }
     LaunchedEffect(vm.busy) { if (!vm.busy) dy = 0f }
     val a = (abs(dy) / thr).coerceIn(0f, 1f)
@@ -245,22 +256,57 @@ private fun SwipeCard(m: Media, vm: SwipeVM, app: Context, loader: ImageLoader) 
             .offset { IntOffset(0, dy.roundToInt()) }
             .clip(RoundedCornerShape(16.dp))
             .background(Color(0xFF111111))
-            .clickable { openFile(app, File(m.path)) }
+            // ketuk 2x = zoom in/out, ketuk 1x pada video = putar
             .pointerInput(m.path) {
-                detectVerticalDragGestures(
-                    onDragEnd = {
+                detectTapGestures(
+                    onDoubleTap = { if (scale > 1f) { scale = 1f; off = Offset.Zero } else scale = 2.5f },
+                    onTap = { if (m.video) openFile(app, File(m.path)) }
+                )
+            }
+            // 2 jari = zoom/geser; 1 jari saat tidak zoom = swipe atas/bawah; 1 jari saat zoom = geser gambar
+            .pointerInput(m.path) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    do {
+                        val ev = awaitPointerEvent()
+                        val pressed = ev.changes.count { it.pressed }
+                        if (pressed >= 2 || scale > 1f) {
+                            dy = 0f
+                            val z = ev.calculateZoom()
+                            val pan = ev.calculatePan()
+                            if (z != 1f || pan != Offset.Zero) {
+                                val ns = (scale * z).coerceIn(1f, 6f)
+                                scale = ns
+                                if (ns > 1f) {
+                                    val mx = size.width * (ns - 1f) / 2f
+                                    val my = size.height * (ns - 1f) / 2f
+                                    off = Offset((off.x + pan.x).coerceIn(-mx, mx), (off.y + pan.y).coerceIn(-my, my))
+                                } else off = Offset.Zero
+                                ev.changes.forEach { if (it.positionChanged()) it.consume() }
+                            }
+                        } else if (pressed == 1) {
+                            val d = ev.calculatePan().y
+                            if (d != 0f) {
+                                dy += d
+                                ev.changes.forEach { if (it.positionChanged()) it.consume() }
+                            }
+                        }
+                    } while (ev.changes.any { it.pressed })
+                    if (scale <= 1f) {
                         if (dy < -thr) vm.swipe(app, true)
                         else if (dy > thr) vm.swipe(app, false)
                         else dy = 0f
-                    },
-                    onDragCancel = { dy = 0f },
-                    onVerticalDrag = { c, d -> c.consume(); dy += d }
-                )
+                    }
+                }
             }
     ) {
         AsyncImage(
-            model = File(m.path), contentDescription = null, imageLoader = loader,
-            contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize()
+            model = ImageRequest.Builder(app).data(File(m.path)).size(2400).build(),
+            contentDescription = null, imageLoader = loader,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.fillMaxSize().graphicsLayer {
+                scaleX = scale; scaleY = scale; translationX = off.x; translationY = off.y
+            }
         )
         if (m.video) Text("▶", fontSize = 56.sp, color = Color.White, modifier = Modifier.align(Alignment.Center))
         if (dy < 0f) Box(Modifier.fillMaxSize().background(Color.Red.copy(alpha = 0.4f * a)), contentAlignment = Alignment.Center) {
@@ -269,7 +315,7 @@ private fun SwipeCard(m: Media, vm: SwipeVM, app: Context, loader: ImageLoader) 
             Text("✅ SIMPAN", fontSize = 32.sp, color = Color.White, fontWeight = FontWeight.Bold)
         }
         Text(
-            File(m.path).name + " • " + Fmt.size(m.size),
+            File(m.path).name + " • " + Fmt.size(m.size) + if (scale > 1.01f) "  🔍 ${"%.1f".format(scale)}x" else "",
             color = Color.White, fontSize = 12.sp,
             modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color(0x99000000)).padding(6.dp)
         )
