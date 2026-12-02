@@ -31,6 +31,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -60,19 +61,44 @@ class SwipeVM : ViewModel() {
         else -> "${Cat.PHOTO.ordinal},${Cat.VIDEO.ordinal}"
     }
 
-    fun load(app: Context) {
-        viewModelScope.launch {
+    private var job: Job? = null
+
+    fun load(app: Context, start: String? = null) {
+        job?.cancel()
+        job = viewModelScope.launch {
             loading = true
             val kept = Prefs(app).strs("kept")
+            val fo = folder
             val l = withContext(Dispatchers.IO) {
-                Idx.media(vol, kinds(), folder, order)
+                var r = Idx.media(vol, kinds(), fo, order)
                     .map { Media(it.path, Cat.ofName(it.name) == Cat.VIDEO, it.size) }
-                    .filter { it.path !in kept && File(it.path).exists() }
+                    .filter { (it.path !in kept || it.path == start) && File(it.path).exists() }
+                if (r.isEmpty() && fo != null) {
+                    r = (File(fo).listFiles()?.toList() ?: emptyList())
+                        .filter { f -> f.isFile && Cat.of(f).let { c -> c == Cat.PHOTO || c == Cat.VIDEO } }
+                        .sortedByDescending { it.lastModified() }
+                        .map { Media(it.absolutePath, Cat.of(it) == Cat.VIDEO, it.length()) }
+                }
+                if (start != null && r.none { it.path == start } && File(start).exists()) {
+                    r = listOf(Media(start, Cat.ofName(start) == Cat.VIDEO, File(start).length())) + r
+                }
+                r
             }
-            items = l; idx = 0; freed = 0L
+            items = l
+            idx = if (start != null) maxOf(0, l.indexOfFirst { it.path == start }) else 0
+            freed = 0L
             undo.clear(); redo.clear()
             loading = false
         }
+    }
+
+    /** Dipanggil saat foto/video dibuka dari tab Storage: swipe dimulai dari file itu, di folder yang sama. */
+    fun openAt(app: Context, path: String) {
+        val roots = Roots.all(app)
+        vol = if (roots.indexOfFirst { path.startsWith(it.absolutePath + "/") } == 1) Vol.EXTERNAL else Vol.INTERNAL
+        filter = "ALL"
+        folder = File(path).parent
+        load(app, path)
     }
 
     private fun addKept(app: Context, p: String) { val pr = Prefs(app); pr.put("kept", pr.strs("kept") + p) }
@@ -135,11 +161,12 @@ class SwipeVM : ViewModel() {
 }
 
 @Composable
-fun SwipeScreen(openBin: () -> Unit, vm: SwipeVM = viewModel()) {
+fun SwipeScreen(openBin: () -> Unit, req: String?, onReqDone: () -> Unit, vm: SwipeVM = viewModel()) {
     val app = LocalContext.current.applicationContext
     val loader = remember { Img.loader(app) }
     var pick by remember { mutableStateOf(false) }
-    LaunchedEffect(Idx.ready) { if (Idx.ready && vm.items.isEmpty() && !vm.loading) vm.load(app) }
+    LaunchedEffect(req) { if (req != null) { vm.openAt(app, req); onReqDone() } }
+    LaunchedEffect(Idx.ready) { if (Idx.ready && req == null && vm.items.isEmpty() && !vm.loading) vm.load(app) }
 
     Column(Modifier.fillMaxSize().padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -164,7 +191,7 @@ fun SwipeScreen(openBin: () -> Unit, vm: SwipeVM = viewModel()) {
         Box(Modifier.weight(1f).fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
             val m = vm.cur
             when {
-                !Idx.ready -> Text(if (Idx.running) "Mengindeks penyimpanan… ${Idx.progress} file" else "Index belum ada. Buka tab Detektor → Perbarui index.")
+                !Idx.ready && vm.items.isEmpty() && !vm.loading -> Text(if (Idx.running) "Mengindeks penyimpanan… ${Idx.progress} file" else "Index belum ada. Buka tab Detektor → Perbarui index.")
                 vm.loading -> CircularProgressIndicator()
                 m == null -> Text("Tidak ada media lagi 🎉")
                 else -> SwipeCard(m, vm, app, loader)

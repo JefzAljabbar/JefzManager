@@ -71,6 +71,7 @@ fun Home() {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var browse by rememberSaveable { mutableStateOf<String?>(null) }
     var showBin by rememberSaveable { mutableStateOf(false) }
+    var swipeReq by rememberSaveable { mutableStateOf<String?>(null) }
     val ctx = LocalContext.current
     var crash by remember { mutableStateOf(CrashLog.take(ctx)) }
     LaunchedEffect(Unit) { if (!Idx.ready && !Idx.running) Idx.fullScan() }
@@ -97,9 +98,9 @@ fun Home() {
         }) { pad ->
             Box(Modifier.padding(pad).fillMaxSize()) {
                 when (tab) {
-                    0 -> BrowserScreen(browse) { browse = it }
+                    0 -> BrowserScreen(browse, { browse = it }, { swipeReq = it; tab = 2 })
                     1 -> DetectorScreen()
-                    2 -> SwipeScreen(openBin = { showBin = true })
+                    2 -> SwipeScreen(openBin = { showBin = true }, req = swipeReq, onReqDone = { swipeReq = null })
                     3 -> CleanScreen()
                     else -> ToolsScreen({ showBin = true }) { p -> browse = p; tab = 0 }
                 }

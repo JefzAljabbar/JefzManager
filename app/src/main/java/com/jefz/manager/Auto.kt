@@ -166,6 +166,11 @@ fun AutoScreen() {
                         Button(onClick = {
                             ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                         }) { Text("Buka pengaturan") }
+                        Text(
+                            "Jika muncul \"app is obscuring a permission request\": tutup semua jendela melayang / overlay (floating window, bubble, filter layar, perekam layar, widget mengambang) lalu coba lagi. " +
+                                "Android 13+: bila tombol abu-abu, buka Info Aplikasi JefzManager → ⋮ → \"Izinkan pengaturan terbatas\".",
+                            fontSize = 11.sp
+                        )
                     }
                     Text(status, fontSize = 12.sp)
                 }

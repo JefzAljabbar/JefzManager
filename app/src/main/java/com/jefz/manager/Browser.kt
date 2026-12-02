@@ -1,6 +1,7 @@
 package com.jefz.manager
 
 import android.content.Context
+import android.os.StatFs
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -46,6 +47,29 @@ fun DeleteDialog(n: Int, onBin: () -> Unit, onPerm: () -> Unit, onCancel: () -> 
     )
 }
 
+private data class Space(val total: Long, val free: Long)
+
+private fun space(f: File): Space? = try {
+    val st = StatFs(f.absolutePath)
+    Space(st.blockCountLong * st.blockSizeLong, st.availableBlocksLong * st.blockSizeLong)
+} catch (e: Exception) { null }
+
+@Composable
+private fun SpaceCard(label: String, sp: Space) {
+    val used = sp.total - sp.free
+    val tot = maxOf(1L, sp.total)
+    Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+        Column(Modifier.padding(12.dp)) {
+            Row {
+                Text(label, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text("${used * 100 / tot}% terpakai")
+            }
+            LinearProgressIndicator(progress = { used.toFloat() / tot }, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp).height(8.dp))
+            Text("Terpakai ${Fmt.size(used)} • Sisa ${Fmt.size(sp.free)} • Total ${Fmt.size(sp.total)}", fontSize = 12.sp)
+        }
+    }
+}
+
 data class Ent(val path: String, val dir: Boolean, val size: Long, val mtime: Long, val n: Int) {
     val name: String get() = path.substringAfterLast('/')
 }
@@ -62,7 +86,7 @@ private fun loadDir(ctx: Context, dir: File?): List<Ent> {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun BrowserScreen(path: String?, setPath: (String?) -> Unit) {
+fun BrowserScreen(path: String?, setPath: (String?) -> Unit, openMedia: (String) -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val dir = path?.let { File(it) }
@@ -134,6 +158,19 @@ fun BrowserScreen(path: String?, setPath: (String?) -> Unit) {
         }
         busy?.let { LinearProgressIndicator(Modifier.fillMaxWidth()); Text(it, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 12.dp)) }
 
+        val spaces = remember(path, rev, Idx.version) { roots.map { it to space(it) } }
+        if (dir == null) {
+            spaces.forEach { (r, sp) ->
+                if (sp != null) SpaceCard(if (r.absolutePath == Roots.internal().absolutePath) "💾 Memori internal" else "💾 SD card", sp)
+            }
+        } else {
+            val sp = spaces.firstOrNull { (r, _) -> dir.absolutePath.startsWith(r.absolutePath) }?.second
+            if (sp != null) Text(
+                "💾 Terpakai ${Fmt.size(sp.total - sp.free)} • Sisa ${Fmt.size(sp.free)} dari ${Fmt.size(sp.total)}",
+                fontSize = 11.sp, modifier = Modifier.padding(horizontal = 12.dp)
+            )
+        }
+
         if (sel.isNotEmpty()) {
             val chosen = sel.map { File(it) }
             Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp)) {
@@ -197,7 +234,9 @@ fun BrowserScreen(path: String?, setPath: (String?) -> Unit) {
                         .combinedClickable(
                             onClick = {
                                 if (sel.isNotEmpty()) { if (picked) sel.remove(p) else sel.add(p) }
-                                else if (e.dir) setPath(p) else openFile(ctx, File(p))
+                                else if (e.dir) setPath(p)
+                                else if (Cat.ofName(e.name).let { it == Cat.PHOTO || it == Cat.VIDEO }) openMedia(p)
+                                else openFile(ctx, File(p))
                             },
                             onLongClick = { if (picked) sel.remove(p) else sel.add(p) }
                         )
