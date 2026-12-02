@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">JefzManager</string>
+    <string name="acc_desc">Dipakai untuk menekan tombol Force stop dan Clear cache otomatis di halaman Info Aplikasi.</string>
+</resources>
