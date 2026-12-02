@@ -83,7 +83,7 @@ fun Home() {
                 when (tab) {
                     0 -> BrowserScreen(browse) { browse = it }
                     1 -> DetectorScreen()
-                    2 -> SwipeScreen { showBin = true }
+                    2 -> SwipeScreen(openBin = { showBin = true })
                     3 -> CleanScreen()
                     else -> ToolsScreen({ showBin = true }) { p -> browse = p; tab = 0 }
                 }
