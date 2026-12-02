@@ -5,6 +5,7 @@ import android.os.StatFs
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -55,17 +56,19 @@ private fun space(f: File): Space? = try {
 } catch (e: Exception) { null }
 
 @Composable
-private fun SpaceCard(label: String, sp: Space) {
-    val used = sp.total - sp.free
-    val tot = maxOf(1L, sp.total)
-    Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
-        Column(Modifier.padding(12.dp)) {
-            Row {
-                Text(label, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                Text("${used * 100 / tot}% terpakai")
+private fun SpaceCard(label: String, sp: Space?, onClick: () -> Unit) {
+    Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp).clickable { onClick() }) {
+        Column(Modifier.padding(16.dp)) {
+            Text(label, fontWeight = FontWeight.Bold)
+            if (sp == null) {
+                Text("Ketuk untuk membuka", fontSize = 12.sp)
+            } else {
+                val used = sp.total - sp.free
+                val tot = maxOf(1L, sp.total)
+                Text("Sisa ${Fmt.size(sp.free)}", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                LinearProgressIndicator(progress = { used.toFloat() / tot }, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp).height(8.dp))
+                Text("Terpakai ${Fmt.size(used)} dari ${Fmt.size(sp.total)} (${used * 100 / tot}%)", fontSize = 12.sp)
             }
-            LinearProgressIndicator(progress = { used.toFloat() / tot }, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp).height(8.dp))
-            Text("Terpakai ${Fmt.size(used)} • Sisa ${Fmt.size(sp.free)} • Total ${Fmt.size(sp.total)}", fontSize = 12.sp)
         }
     }
 }
@@ -137,7 +140,7 @@ fun BrowserScreen(path: String?, setPath: (String?) -> Unit, openMedia: (String)
             if (dir != null) TextButton(onClick = { setPath(if (isRoot) null else dir.parent) }) { Text("⬆") }
             Column(Modifier.weight(1f)) {
                 Text(dir?.absolutePath ?: "Penyimpanan", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("Total ${Fmt.size(total)} • ${ents.size} item", fontSize = 12.sp)
+                if (dir != null) Text("Total ${Fmt.size(total)} • ${ents.size} item", fontSize = 12.sp)
             }
             TextButton(onClick = {
                 scope.launch {
@@ -147,7 +150,7 @@ fun BrowserScreen(path: String?, setPath: (String?) -> Unit, openMedia: (String)
                 }
             }) { Text("🔄") }
         }
-        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (dir != null) Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             listOf("SIZE" to "Ukuran", "NAME" to "Nama", "DATE" to "Tanggal").forEach { (k, l) ->
                 FilterChip(selected = sort == k, onClick = { sort = k }, label = { Text(l, fontSize = 12.sp) })
             }
@@ -161,12 +164,15 @@ fun BrowserScreen(path: String?, setPath: (String?) -> Unit, openMedia: (String)
         val spaces = remember(path, rev, Idx.version) { roots.map { it to space(it) } }
         if (dir == null) {
             spaces.forEach { (r, sp) ->
-                if (sp != null) SpaceCard(if (r.absolutePath == Roots.internal().absolutePath) "💾 Memori internal" else "💾 SD card", sp)
+                SpaceCard(
+                    if (r.absolutePath == Roots.internal().absolutePath) "💾 Memori internal" else "💾 SD card",
+                    sp
+                ) { setPath(r.absolutePath) }
             }
         } else {
             val sp = spaces.firstOrNull { (r, _) -> dir.absolutePath.startsWith(r.absolutePath) }?.second
             if (sp != null) Text(
-                "💾 Terpakai ${Fmt.size(sp.total - sp.free)} • Sisa ${Fmt.size(sp.free)} dari ${Fmt.size(sp.total)}",
+                "💾 Sisa ${Fmt.size(sp.free)} • Terpakai ${Fmt.size(sp.total - sp.free)} dari ${Fmt.size(sp.total)}",
                 fontSize = 11.sp, modifier = Modifier.padding(horizontal = 12.dp)
             )
         }
@@ -225,7 +231,7 @@ fun BrowserScreen(path: String?, setPath: (String?) -> Unit, openMedia: (String)
         }
 
         LazyColumn(Modifier.weight(1f)) {
-            items(shown, key = { it.path }) { e ->
+            items(if (dir == null) emptyList<Ent>() else shown, key = { it.path }) { e ->
                 val p = e.path
                 val picked = p in sel
                 Row(
