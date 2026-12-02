@@ -61,8 +61,12 @@ class JunkVM : ViewModel() {
                 val paths = ArrayList<String>()
                 for (j in sel) {
                     val file = File(j.path)
-                    val ok = if (bin && j.g != JG.CACHE) Bin.trash(app, file) != null else file.deleteRecursively()
-                    if (ok) { f += j.size; paths.add(j.path) }
+                    val viaBin = bin && j.g != JG.CACHE
+                    val ok = if (viaBin) Bin.trash(app, file) != null else file.deleteRecursively()
+                    if (ok) {
+                        f += j.size; paths.add(j.path)
+                        if (!viaBin) Idx.refresh(j.path)
+                    }
                 }
                 FileOps.scan(app, paths)
                 f
@@ -73,46 +77,32 @@ class JunkVM : ViewModel() {
         }
     }
 
+    /** Semua dari index (instan) -> tidak menelusuri storage lagi. */
     private fun scanJunk(app: Context): List<Junk> {
         val out = ArrayList<Junk>()
-        val tmp = setOf("tmp", "temp", "log", "bak", "old", "dmp", "chk")
-        fun walk(d: File, depth: Int) {
-            val kids = d.listFiles() ?: return
-            if (kids.isEmpty() && depth > 0) { out.add(Junk(JG.EMPTYD, d.absolutePath, 0)); return }
-            for (k in kids) {
-                if (k.isDirectory) {
-                    if (depth == 0 && k.name == "Android") continue
-                    if (k.name == ".thumbnails" || k.name == ".thumbnail" || k.name == "LOST.DIR") {
-                        out.add(Junk(JG.THUMB, k.absolutePath, FileOps.sizeOf(k))); continue
-                    }
-                    walk(k, depth + 1)
-                } else {
-                    val e = k.extension.lowercase()
-                    val n = k.name
-                    when {
-                        n.startsWith(".trashed-") -> out.add(Junk(JG.TRASH, k.absolutePath, k.length()))
-                        n.startsWith(".thumbdata") -> out.add(Junk(JG.THUMB, k.absolutePath, k.length()))
-                        k.length() == 0L && n != ".nomedia" -> out.add(Junk(JG.EMPTYF, k.absolutePath, 0))
-                        e in tmp -> out.add(Junk(JG.TEMP, k.absolutePath, k.length()))
-                        e == "apk" -> out.add(Junk(JG.APK, k.absolutePath, k.length()))
-                    }
-                }
-            }
+        val ok = "AND parent NOT LIKE '%/Android/%'"
+        fun add(g: JG, where: String) {
+            out.addAll(Idx.rows("SELECT parent,name,size FROM f WHERE $where") { Junk(g, it.getString(0) + "/" + it.getString(1), it.getLong(2)) })
         }
-        for (root in Roots.all(app)) {
-            walk(root, 0)
-            // Cache app: hanya bisa dibaca di Android 10 ke bawah (Android 11+ memblokir Android/data)
-            File(root, "Android/data").listFiles()?.forEach { pkgDir ->
-                if (pkgDir.name != app.packageName) {
-                    val c = File(pkgDir, "cache")
-                    if (c.isDirectory) {
-                        val s = FileOps.sizeOf(c)
-                        if (s > 0) out.add(Junk(JG.CACHE, c.absolutePath, s))
-                    }
-                }
+        val tmp = listOf("tmp", "temp", "log", "bak", "old", "dmp", "chk").joinToString(" OR ") { "name LIKE '%.$it'" }
+        add(JG.TEMP, "dir=0 AND ($tmp) $ok")
+        add(JG.THUMB, "dir=1 AND name IN ('.thumbnails','.thumbnail','LOST.DIR') $ok")
+        add(JG.THUMB, "dir=0 AND name LIKE '.thumbdata%' $ok")
+        add(JG.TRASH, "dir=0 AND name LIKE '.trashed-%' $ok")
+        add(JG.EMPTYF, "dir=0 AND size=0 AND name != '.nomedia' $ok")
+        add(JG.EMPTYD, "dir=1 AND n=0 $ok")
+        add(JG.APK, "dir=0 AND cat=${Cat.APK.ordinal} $ok")
+        out.addAll(
+            Idx.rows("SELECT parent,name,size FROM f WHERE dir=1 AND name='cache' AND size>0 AND parent LIKE '%/Android/data/%'") {
+                Junk(JG.CACHE, it.getString(0) + "/" + it.getString(1), it.getLong(2))
+            }.filter {
+                val pd = File(it.path).parentFile
+                pd?.parentFile?.name == "data" && pd.name != app.packageName
             }
-        }
-        return out
+        )
+        // buang item yang berada di dalam folder yang sudah ikut dihapus (thumbnail/cache)
+        val roots = out.filter { it.g == JG.THUMB || it.g == JG.CACHE }.map { it.path + "/" }
+        return out.filter { j -> roots.none { r -> j.path.startsWith(r) } }.distinctBy { it.path }
     }
 }
 

@@ -43,8 +43,9 @@ enum class Cat(val label: String, val emoji: String, val exts: Set<String>) {
     OTHER("File lainnya", "📁", emptySet());
 
     companion object {
-        fun of(f: File): Cat {
-            val e = f.extension.lowercase()
+        fun of(f: File): Cat = ofName(f.name)
+        fun ofName(name: String): Cat {
+            val e = name.substringAfterLast('.', "").lowercase()
             return values().firstOrNull { e in it.exts } ?: OTHER
         }
     }
@@ -124,9 +125,12 @@ object FileOps {
         var freed = 0L
         val paths = ArrayList<String>()
         for (f in files) {
-            val s = sizeOf(f)
+            val s = Idx.sizeOf(f.absolutePath) ?: sizeOf(f)
             val ok = if (toBin) Bin.trash(ctx, f) != null else f.deleteRecursively()
-            if (ok) { freed += s; paths.add(f.absolutePath) }
+            if (ok) {
+                freed += s; paths.add(f.absolutePath)
+                if (!toBin) Idx.refresh(f.absolutePath)
+            }
         }
         scan(ctx, paths)
         freed
@@ -207,6 +211,7 @@ object Apps {
             out.add(d)
         }
         FileOps.scan(ctx, out.map { it.absolutePath })
+        out.forEach { Idx.refresh(it.absolutePath) }
         return out
     }
 }

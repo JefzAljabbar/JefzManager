@@ -20,12 +20,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CrashLog.install(this)
+        Idx.init(this)
         setContent {
             MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
                 Surface(Modifier.fillMaxSize()) { Root() }
@@ -66,6 +71,17 @@ fun Home() {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var browse by rememberSaveable { mutableStateOf<String?>(null) }
     var showBin by rememberSaveable { mutableStateOf(false) }
+    val ctx = LocalContext.current
+    var crash by remember { mutableStateOf(CrashLog.take(ctx)) }
+    LaunchedEffect(Unit) { if (!Idx.ready && !Idx.running) Idx.fullScan() }
+    crash?.let { c ->
+        AlertDialog(
+            onDismissRequest = { crash = null },
+            title = { Text("Aplikasi sempat crash") },
+            text = { androidx.compose.foundation.text.selection.SelectionContainer { Text(c, fontSize = 10.sp, modifier = Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState())) } },
+            confirmButton = { TextButton(onClick = { crash = null }) { Text("Tutup") } }
+        )
+    }
     val tabs = listOf("📂" to "Storage", "🔍" to "Detektor", "👆" to "Swipe", "🧹" to "Bersih", "🧰" to "Alat")
 
     if (showBin) {

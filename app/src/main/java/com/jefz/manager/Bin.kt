@@ -53,12 +53,13 @@ object Bin {
         if (!f.exists()) return null
         val id = UUID.randomUUID().toString()
         val ext = if (f.isFile && f.extension.isNotEmpty()) "." + f.extension else ""
-        val size = FileOps.sizeOf(f)
+        val size = Idx.sizeOf(f.absolutePath) ?: FileOps.sizeOf(f)
         val dst = File(dir(ctx), id + ext)
         if (!FileOps.move(f, dst)) return null
         val b = BinItem(id, id + ext, f.absolutePath, f.name, size, System.currentTimeMillis())
         synchronized(lock) { val l = read(ctx); l.add(b); write(ctx, l) }
         FileOps.scan(ctx, listOf(f.absolutePath))
+        Idx.refresh(f.absolutePath)
         return b
     }
 
@@ -70,6 +71,7 @@ object Bin {
         if (!FileOps.move(src, dst)) return false
         remove(ctx, b)
         FileOps.scan(ctx, listOf(dst.absolutePath))
+        Idx.refresh(dst.absolutePath)
         return true
     }
 

@@ -1,7 +1,6 @@
 package com.jefz.manager
 
 import android.content.Context
-import android.provider.MediaStore
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -20,6 +19,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -27,8 +27,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.ImageLoader
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import coil.compose.AsyncImage
-import coil.decode.VideoFrameDecoder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -47,46 +48,31 @@ class SwipeVM : ViewModel() {
     var freed by mutableLongStateOf(0L)
     var filter by mutableStateOf("ALL")
     var order by mutableStateOf("NEW")
+    var vol by mutableStateOf(Vol.INTERNAL)
+    var folder by mutableStateOf<String?>(null)
     val undo = mutableStateListOf<Act>()
     val redo = mutableStateListOf<Act>()
     val cur: Media? get() = items.getOrNull(idx)
+
+    fun kinds(): String = when (filter) {
+        "PHOTO" -> "${Cat.PHOTO.ordinal}"
+        "VIDEO" -> "${Cat.VIDEO.ordinal}"
+        else -> "${Cat.PHOTO.ordinal},${Cat.VIDEO.ordinal}"
+    }
 
     fun load(app: Context) {
         viewModelScope.launch {
             loading = true
             val kept = Prefs(app).strs("kept")
             val l = withContext(Dispatchers.IO) {
-                val all = query(app, filter).filter { it.path !in kept && File(it.path).exists() }
-                if (order == "BIG") all.sortedByDescending { it.size } else all
+                Idx.media(vol, kinds(), folder, order)
+                    .map { Media(it.path, Cat.ofName(it.name) == Cat.VIDEO, it.size) }
+                    .filter { it.path !in kept && File(it.path).exists() }
             }
             items = l; idx = 0; freed = 0L
             undo.clear(); redo.clear()
             loading = false
         }
-    }
-
-    private fun query(app: Context, f: String): List<Media> {
-        val out = ArrayList<Media>()
-        val col = MediaStore.Files.FileColumns.MEDIA_TYPE
-        val img = MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE
-        val vid = MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO
-        val where = when (f) {
-            "PHOTO" -> "$col=$img"
-            "VIDEO" -> "$col=$vid"
-            else -> "$col=$img OR $col=$vid"
-        }
-        app.contentResolver.query(
-            MediaStore.Files.getContentUri("external"),
-            arrayOf(MediaStore.Files.FileColumns.DATA, col, MediaStore.Files.FileColumns.SIZE),
-            where, null, "${MediaStore.Files.FileColumns.DATE_ADDED} DESC"
-        )?.use { c ->
-            while (c.moveToNext()) {
-                val p = c.getString(0) ?: continue
-                if (p.contains("/Android/data/")) continue
-                out.add(Media(p, c.getInt(1) == vid, c.getLong(2)))
-            }
-        }
-        return out
     }
 
     private fun addKept(app: Context, p: String) { val pr = Prefs(app); pr.put("kept", pr.strs("kept") + p) }
@@ -151,26 +137,34 @@ class SwipeVM : ViewModel() {
 @Composable
 fun SwipeScreen(openBin: () -> Unit, vm: SwipeVM = viewModel()) {
     val app = LocalContext.current.applicationContext
-    val loader = remember { ImageLoader.Builder(app).components { add(VideoFrameDecoder.Factory()) }.build() }
-    LaunchedEffect(Unit) { if (vm.items.isEmpty() && !vm.loading) vm.load(app) }
+    val loader = remember { Img.loader(app) }
+    var pick by remember { mutableStateOf(false) }
+    LaunchedEffect(Idx.ready) { if (Idx.ready && vm.items.isEmpty() && !vm.loading) vm.load(app) }
 
     Column(Modifier.fillMaxSize().padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Vol.values().forEach { v ->
+                FilterChip(selected = vm.vol == v, onClick = { vm.vol = v; vm.folder = null; vm.load(app) }, label = { Text(v.label) })
+            }
             listOf("ALL" to "Semua", "PHOTO" to "Foto", "VIDEO" to "Video").forEach { (k, l) ->
-                FilterChip(selected = vm.filter == k, onClick = { vm.filter = k; vm.load(app) }, label = { Text(l) })
+                FilterChip(selected = vm.filter == k, onClick = { vm.filter = k; vm.folder = null; vm.load(app) }, label = { Text(l) })
             }
             listOf("NEW" to "Terbaru", "BIG" to "Terbesar").forEach { (k, l) ->
                 FilterChip(selected = vm.order == k, onClick = { vm.order = k; vm.load(app) }, label = { Text(l) })
             }
         }
+        OutlinedButton(onClick = { pick = true }, modifier = Modifier.fillMaxWidth()) {
+            Text("📁 " + (vm.folder?.removePrefix("/storage/emulated/0/") ?: "Semua folder"), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
         Text(
             "${minOf(vm.idx, vm.items.size)}/${vm.items.size} • Dibersihkan ${Fmt.size(vm.freed)}",
-            fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp)
+            fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp)
         )
         Text("⬆ geser atas = HAPUS    ⬇ geser bawah = SIMPAN", fontSize = 11.sp)
         Box(Modifier.weight(1f).fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
             val m = vm.cur
             when {
+                !Idx.ready -> Text(if (Idx.running) "Mengindeks penyimpanan… ${Idx.progress} file" else "Index belum ada. Buka tab Detektor → Perbarui index.")
                 vm.loading -> CircularProgressIndicator()
                 m == null -> Text("Tidak ada media lagi 🎉")
                 else -> SwipeCard(m, vm, app, loader)
@@ -181,6 +175,34 @@ fun SwipeScreen(openBin: () -> Unit, vm: SwipeVM = viewModel()) {
             Button(onClick = { vm.redo(app) }, enabled = vm.redo.isNotEmpty() && !vm.busy) { Text("↪ Redo") }
             OutlinedButton(onClick = openBin) { Text("♻ Bin") }
         }
+    }
+
+    if (pick) {
+        val folders by produceState(emptyList<Triple<String, Int, Long>>(), vm.vol, vm.filter) {
+            value = withContext(Dispatchers.IO) { Idx.mediaFolders(vm.vol, vm.kinds()) }
+        }
+        var fq by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { pick = false },
+            title = { Text("Pilih folder") },
+            text = {
+                Column {
+                    OutlinedTextField(fq, { fq = it }, label = { Text("Cari folder") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    LazyColumn(Modifier.heightIn(max = 380.dp)) {
+                        item {
+                            Text("📚 Semua folder", Modifier.fillMaxWidth().clickable { vm.folder = null; pick = false; vm.load(app) }.padding(10.dp), fontWeight = FontWeight.Bold)
+                        }
+                        items(folders.filter { fq.isBlank() || it.first.contains(fq, true) }, key = { it.first }) { f ->
+                            Column(Modifier.fillMaxWidth().clickable { vm.folder = f.first; pick = false; vm.load(app) }.padding(10.dp)) {
+                                Text(f.first.removePrefix("/storage/emulated/0/"), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${f.second} file • ${Fmt.size(f.third)}", fontSize = 11.sp)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { pick = false }) { Text("Tutup") } }
+        )
     }
 }
 

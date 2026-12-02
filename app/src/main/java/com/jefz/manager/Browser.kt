@@ -1,5 +1,6 @@
 package com.jefz.manager
 
+import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -11,6 +12,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -20,12 +22,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun DeleteDialog(n: Int, onBin: () -> Unit, onPerm: () -> Unit, onCancel: () -> Unit) {
@@ -43,6 +46,20 @@ fun DeleteDialog(n: Int, onBin: () -> Unit, onPerm: () -> Unit, onCancel: () -> 
     )
 }
 
+data class Ent(val path: String, val dir: Boolean, val size: Long, val mtime: Long, val n: Int) {
+    val name: String get() = path.substringAfterLast('/')
+}
+
+/** Baca isi folder dari index (instan). Kalau folder belum terindeks, tampilkan daftar biasa lalu index di background (sekali). */
+private fun loadDir(ctx: Context, dir: File?): List<Ent> {
+    if (dir == null) return Roots.all(ctx).map { Ent(it.absolutePath, true, Idx.sizeOf(it.absolutePath) ?: -1L, it.lastModified(), 0) }
+    val rows = Idx.children(dir.absolutePath)
+    if (rows.isNotEmpty()) return rows.map { Ent(it.path, it.dir, it.size, it.mtime, it.n) }
+    val l = dir.listFiles()?.toList() ?: emptyList()
+    if (l.isNotEmpty()) Idx.refreshOnce(dir.absolutePath)
+    return l.map { Ent(it.absolutePath, it.isDirectory, if (it.isFile) it.length() else -1L, it.lastModified(), 0) }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun BrowserScreen(path: String?, setPath: (String?) -> Unit) {
@@ -51,38 +68,33 @@ fun BrowserScreen(path: String?, setPath: (String?) -> Unit) {
     val dir = path?.let { File(it) }
     val roots = remember { Roots.all(ctx) }
     var rev by remember { mutableIntStateOf(0) }
-    var files by remember { mutableStateOf(listOf<File>()) }
-    val sizes = remember { mutableStateMapOf<String, Long>() }
+    var sort by rememberSaveable { mutableStateOf("SIZE") }
     val sel = remember { mutableStateListOf<String>() }
-    var clip by remember { mutableStateOf(listOf<File>()) }
+    var clip by remember { mutableStateOf(listOf<String>()) }
     var cut by remember { mutableStateOf(false) }
     var askDel by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf<String?>(null) }
-
+    val df = remember { SimpleDateFormat("dd MMM yyyy", Locale.getDefault()) }
     val isRoot = dir != null && roots.any { it.absolutePath == dir.absolutePath }
 
-    LaunchedEffect(path, rev) {
-        sel.clear(); sizes.clear()
-        val list = withContext(Dispatchers.IO) {
-            if (dir == null) roots else (dir.listFiles()?.toList() ?: emptyList())
-        }
-        files = list
-        withContext(Dispatchers.IO) {
-            list.map { f -> async { sizes[f.absolutePath] = FileOps.sizeOf(f) } }.awaitAll()
-        }
+    val ents by produceState(emptyList<Ent>(), path, rev, Idx.version) {
+        value = withContext(Dispatchers.IO) { loadDir(ctx, dir).distinctBy { it.path } }
     }
+    LaunchedEffect(path) { sel.clear() }
 
     BackHandler(enabled = dir != null || sel.isNotEmpty()) {
         if (sel.isNotEmpty()) sel.clear() else setPath(if (isRoot) null else dir?.parent)
     }
 
-    val sorted by remember {
-        derivedStateOf {
-            files.sortedWith(compareByDescending<File> { sizes[it.absolutePath] ?: -1L }.thenBy { it.name.lowercase() })
+    val shown = remember(ents, sort) {
+        when (sort) {
+            "NAME" -> ents.sortedWith(compareBy<Ent>({ !it.dir }, { it.name.lowercase() }))
+            "DATE" -> ents.sortedByDescending { it.mtime }
+            else -> ents.sortedWith(compareByDescending<Ent> { it.size }.thenBy { it.name.lowercase() })
         }
     }
-    val total = sizes.values.sum()
-    val maxS = (sizes.values.maxOrNull() ?: 1L).coerceAtLeast(1L)
+    val total = ents.sumOf { maxOf(0L, it.size) }
+    val maxS = (ents.maxOfOrNull { it.size } ?: 1L).coerceAtLeast(1L)
 
     fun doDelete(bin: Boolean) {
         val c = sel.map { File(it) }
@@ -97,16 +109,28 @@ fun BrowserScreen(path: String?, setPath: (String?) -> Unit) {
     }
 
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             if (dir != null) TextButton(onClick = { setPath(if (isRoot) null else dir.parent) }) { Text("⬆") }
             Column(Modifier.weight(1f)) {
                 Text(dir?.absolutePath ?: "Penyimpanan", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(
-                    if (sizes.size < files.size) "Menghitung… ${Fmt.size(total)}" else "Total ${Fmt.size(total)} • ${files.size} item",
-                    fontSize = 12.sp
-                )
+                Text("Total ${Fmt.size(total)} • ${ents.size} item", fontSize = 12.sp)
             }
-            TextButton(onClick = { rev++ }) { Text("🔄") }
+            TextButton(onClick = {
+                scope.launch {
+                    busy = "Memperbarui…"
+                    withContext(Dispatchers.IO) { if (dir != null) Idx.refresh(dir.absolutePath) else Idx.fullScan() }
+                    busy = null; rev++
+                }
+            }) { Text("🔄") }
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("SIZE" to "Ukuran", "NAME" to "Nama", "DATE" to "Tanggal").forEach { (k, l) ->
+                FilterChip(selected = sort == k, onClick = { sort = k }, label = { Text(l, fontSize = 12.sp) })
+            }
+        }
+        if (Idx.running) {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+            Text("Mengindeks penyimpanan… ${Idx.progress} file (sekali saja, hasilnya disimpan)", fontSize = 11.sp, modifier = Modifier.padding(horizontal = 12.dp))
         }
         busy?.let { LinearProgressIndicator(Modifier.fillMaxWidth()); Text(it, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 12.dp)) }
 
@@ -114,10 +138,10 @@ fun BrowserScreen(path: String?, setPath: (String?) -> Unit) {
             val chosen = sel.map { File(it) }
             Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp)) {
                 Text("${sel.size}✔", Modifier.align(Alignment.CenterVertically).padding(horizontal = 6.dp))
-                TextButton(onClick = { clip = chosen; cut = false; sel.clear() }) { Text("Salin") }
-                TextButton(onClick = { clip = chosen; cut = true; sel.clear() }) { Text("Pindah") }
+                TextButton(onClick = { clip = sel.toList(); cut = false; sel.clear() }) { Text("Salin") }
+                TextButton(onClick = { clip = sel.toList(); cut = true; sel.clear() }) { Text("Pindah") }
                 TextButton(onClick = { askDel = true }) { Text("Hapus") }
-                TextButton(onClick = { sel.clear(); sel.addAll(files.map { it.absolutePath }) }) { Text("Semua") }
+                TextButton(onClick = { sel.clear(); sel.addAll(ents.map { it.path }) }) { Text("Semua") }
                 val one = chosen.singleOrNull()
                 if (one != null && one.isFile && one.extension.lowercase() in setOf("zip", "apk", "jar", "xapk", "apks")) {
                     TextButton(onClick = {
@@ -125,7 +149,9 @@ fun BrowserScreen(path: String?, setPath: (String?) -> Unit) {
                             busy = "Mengekstrak…"
                             val n = withContext(Dispatchers.IO) {
                                 val out = FileOps.uniqueDest(one.parentFile!!, one.nameWithoutExtension)
-                                FileInputStream(one).use { Zip.extract(it, out) }
+                                val r = FileInputStream(one).use { Zip.extract(it, out) }
+                                Idx.refresh(out.absolutePath)
+                                r
                             }
                             busy = null
                             toast(ctx, if (n >= 0) "Terekstrak $n file" else "Gagal mengekstrak")
@@ -143,11 +169,14 @@ fun BrowserScreen(path: String?, setPath: (String?) -> Unit) {
                         busy = "Menempel…"
                         withContext(Dispatchers.IO) {
                             val touched = ArrayList<String>()
-                            clip.forEach { s ->
+                            clip.forEach { sp ->
+                                val s = File(sp)
                                 val d = FileOps.uniqueDest(target, s.name)
                                 if (d.absolutePath.startsWith(s.absolutePath + "/")) return@forEach
                                 if (cut) FileOps.move(s, d) else FileOps.copy(s, d)
                                 touched.add(d.absolutePath); touched.add(s.absolutePath)
+                                if (cut) Idx.refresh(s.absolutePath)
+                                Idx.refresh(d.absolutePath)
                             }
                             FileOps.scan(ctx, touched)
                         }
@@ -159,9 +188,8 @@ fun BrowserScreen(path: String?, setPath: (String?) -> Unit) {
         }
 
         LazyColumn(Modifier.weight(1f)) {
-            items(sorted, key = { it.absolutePath }) { f ->
-                val p = f.absolutePath
-                val s = sizes[p]
+            items(shown, key = { it.path }) { e ->
+                val p = e.path
                 val picked = p in sel
                 Row(
                     Modifier.fillMaxWidth()
@@ -169,24 +197,28 @@ fun BrowserScreen(path: String?, setPath: (String?) -> Unit) {
                         .combinedClickable(
                             onClick = {
                                 if (sel.isNotEmpty()) { if (picked) sel.remove(p) else sel.add(p) }
-                                else if (f.isDirectory) setPath(p) else openFile(ctx, f)
+                                else if (e.dir) setPath(p) else openFile(ctx, File(p))
                             },
                             onLongClick = { if (picked) sel.remove(p) else sel.add(p) }
                         )
-                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(if (f.isDirectory) "📁" else Cat.of(f).emoji, fontSize = 22.sp)
+                    FileIcon(p, e.dir)
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
                         val name = if (dir == null) {
-                            if (f.absolutePath == Roots.internal().absolutePath) "Internal storage" else "SD card (${f.name})"
-                        } else f.name
+                            if (p == Roots.internal().absolutePath) "Internal storage" else "SD card (${e.name})"
+                        } else e.name
                         Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        LinearProgressIndicator(progress = { (s ?: 0L).toFloat() / maxS }, modifier = Modifier.fillMaxWidth().height(3.dp))
+                        Text(
+                            if (e.dir) (if (e.size >= 0 && dir != null) "${e.n} item" else "") else df.format(Date(e.mtime)),
+                            fontSize = 11.sp
+                        )
+                        LinearProgressIndicator(progress = { maxOf(0L, e.size).toFloat() / maxS }, modifier = Modifier.fillMaxWidth().height(3.dp))
                     }
                     Spacer(Modifier.width(10.dp))
-                    Text(s?.let { Fmt.size(it) } ?: "…", fontSize = 13.sp)
+                    Text(if (e.size >= 0) Fmt.size(e.size) else "…", fontSize = 13.sp)
                 }
             }
         }

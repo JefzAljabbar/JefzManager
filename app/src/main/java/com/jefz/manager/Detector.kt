@@ -1,6 +1,5 @@
 package com.jefz.manager
 
-import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -20,12 +19,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.ViewModel
-import androidx.lifecycle.viewModelScope
-import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -33,80 +27,87 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-data class Rec(val path: String, val size: Long, val mod: Long)
-
-class DetVM : ViewModel() {
-    var vol by mutableStateOf(Vol.INTERNAL)
-    var scanning by mutableStateOf(false)
-    var count by mutableIntStateOf(0)
-    var data by mutableStateOf<Map<Cat, List<Rec>>>(emptyMap())
-    var totals by mutableStateOf<Map<Cat, Long>>(emptyMap())
-    private var job: Job? = null
-
-    fun scan(ctx: Context) {
-        job?.cancel()
-        val roots = Roots.of(ctx.applicationContext, vol)
-        job = viewModelScope.launch {
-            scanning = true; count = 0; data = emptyMap(); totals = emptyMap()
-            val res = withContext(Dispatchers.IO) {
-                val m = Cat.values().associateWith { ArrayList<Rec>() }
-                var n = 0
-                fun walk(d: File, depth: Int) {
-                    if (depth > 40 || !isActive) return
-                    val k = d.listFiles() ?: return
-                    for (f in k) {
-                        if (f.isDirectory) walk(f, depth + 1)
-                        else {
-                            m[Cat.of(f)]!!.add(Rec(f.absolutePath, f.length(), f.lastModified()))
-                            n++
-                            if (n % 1000 == 0) count = n
-                        }
-                    }
-                }
-                roots.forEach { walk(it, 0) }
-                count = n
-                m.mapValues { e -> e.value.sortedByDescending { it.size } }
-            }
-            data = res
-            totals = res.mapValues { e -> e.value.sumOf { it.size } }
-            scanning = false
-        }
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun DetRow(r: Rec, cat: Cat, picked: Boolean, df: SimpleDateFormat, onClick: () -> Unit, onLong: () -> Unit) {
+    val ctx = LocalContext.current
+    val meta by produceState<ApkMeta?>(null, r.path) {
+        value = if (cat == Cat.APK) withContext(Dispatchers.IO) { Apk.meta(ctx, r.path) } else null
     }
-
-    fun remove(paths: Set<String>) {
-        data = data.mapValues { e -> e.value.filter { it.path !in paths } }
-        totals = data.mapValues { e -> e.value.sumOf { it.size } }
+    Row(
+        Modifier.fillMaxWidth()
+            .background(if (picked) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+            .combinedClickable(onClick = onClick, onLongClick = onLong)
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        FileIcon(r.path, false, 52.dp)
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            val m = meta
+            Text(m?.label ?: r.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
+            if (m != null) {
+                Text("v${m.ver} • ${m.pkg} • ${if (m.installed) "terpasang" else "belum terpasang"}", fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("${r.name} • ${df.format(Date(r.mtime))}", fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            } else {
+                Text(r.parent.removePrefix("/storage/emulated/0"), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(df.format(Date(r.mtime)), fontSize = 10.sp)
+            }
+        }
+        Spacer(Modifier.width(8.dp))
+        Text(Fmt.size(r.size), fontSize = 13.sp)
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun DetectorScreen(vm: DetVM = viewModel()) {
+fun DetectorScreen() {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    var volName by rememberSaveable { mutableStateOf("INTERNAL") }
     var open by rememberSaveable { mutableStateOf<String?>(null) }
     var sort by rememberSaveable { mutableStateOf("SIZE") }
+    var rev by remember { mutableIntStateOf(0) }
     val sel = remember { mutableStateListOf<String>() }
     var askDel by remember { mutableStateOf(false) }
+    val vol = Vol.valueOf(volName)
     val cat = open?.let { Cat.valueOf(it) }
+    val df = remember { SimpleDateFormat("dd MMM yyyy", Locale.getDefault()) }
+
+    val stats by produceState(emptyMap<Int, Pair<Int, Long>>(), vol, Idx.version, rev) {
+        value = withContext(Dispatchers.IO) { Idx.catStats(vol) }
+    }
+    val list by produceState(emptyList<Rec>(), cat, vol, sort, Idx.version, rev) {
+        value = if (cat == null) emptyList()
+        else withContext(Dispatchers.IO) { Idx.files(cat.ordinal, vol, sort, 2000).filter { File(it.path).exists() } }
+    }
 
     BackHandler(enabled = cat != null) { if (sel.isNotEmpty()) sel.clear() else open = null }
 
     Column(Modifier.fillMaxSize().padding(12.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             Vol.values().forEach { v ->
-                FilterChip(selected = vm.vol == v, onClick = { vm.vol = v }, label = { Text(v.label) })
+                FilterChip(selected = vol == v, onClick = { volName = v.name; sel.clear() }, label = { Text(v.label) })
             }
         }
-        Button(onClick = { vm.scan(ctx) }, enabled = !vm.scanning, modifier = Modifier.fillMaxWidth()) {
-            Text(if (vm.scanning) "Memindai… ${vm.count} file" else "🔍 Scan ${vm.vol.label}")
+        if (Idx.running) {
+            LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Mengindeks… ${Idx.progress} file", fontSize = 12.sp, modifier = Modifier.weight(1f))
+                TextButton(onClick = { Idx.cancel() }) { Text("Batal") }
+            }
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(if (Idx.ready) "Index tersimpan ✅" else "Index belum ada", fontSize = 12.sp, modifier = Modifier.weight(1f))
+                TextButton(onClick = { Idx.fullScan() }) { Text("🔄 Perbarui index") }
+            }
         }
-        Spacer(Modifier.height(8.dp))
+        Idx.error?.let { Text("Error: $it", fontSize = 11.sp, color = MaterialTheme.colorScheme.error) }
 
         if (cat == null) {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(Cat.values().toList()) { c ->
-                    val n = vm.data[c]?.size ?: 0
+                    val st = stats[c.ordinal]
+                    val n = st?.first ?: 0
                     Card(Modifier.fillMaxWidth().clickable(enabled = n > 0) { open = c.name; sel.clear() }) {
                         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(c.emoji, fontSize = 26.sp)
@@ -115,26 +116,19 @@ fun DetectorScreen(vm: DetVM = viewModel()) {
                                 Text(c.label, fontWeight = FontWeight.Bold)
                                 Text("$n file", fontSize = 12.sp)
                             }
-                            Text(Fmt.size(vm.totals[c] ?: 0L))
+                            Text(Fmt.size(st?.second ?: 0L))
                         }
                     }
                 }
             }
         } else {
-            val list = remember(vm.data, cat, sort) {
-                val l = vm.data[cat] ?: emptyList()
-                when (sort) {
-                    "NEW" -> l.sortedByDescending { it.mod }
-                    "NAME" -> l.sortedBy { it.path.substringAfterLast('/').lowercase() }
-                    else -> l
-                }
-            }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("${cat.emoji} ${cat.label} (${list.size})", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text("${cat.emoji} ${cat.label} (${stats[cat.ordinal]?.first ?: 0})", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 listOf("SIZE" to "Besar", "NEW" to "Baru", "NAME" to "Nama").forEach { (k, l) ->
                     FilterChip(selected = sort == k, onClick = { sort = k }, label = { Text(l, fontSize = 11.sp) }, modifier = Modifier.padding(start = 4.dp))
                 }
             }
+            if ((stats[cat.ordinal]?.first ?: 0) > 2000) Text("Menampilkan 2000 teratas.", fontSize = 10.sp)
             if (sel.isNotEmpty()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("${sel.size} dipilih", Modifier.weight(1f))
@@ -143,27 +137,12 @@ fun DetectorScreen(vm: DetVM = viewModel()) {
                     Button(onClick = { askDel = true }) { Text("🗑 Hapus") }
                 }
             }
-            val df = remember { SimpleDateFormat("dd MMM yyyy", Locale.getDefault()) }
             LazyColumn(Modifier.weight(1f)) {
                 items(list, key = { it.path }) { r ->
                     val picked = r.path in sel
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .background(if (picked) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
-                            .combinedClickable(
-                                onClick = { if (sel.isNotEmpty()) { if (picked) sel.remove(r.path) else sel.add(r.path) } else openFile(ctx, File(r.path)) },
-                                onLongClick = { if (picked) sel.remove(r.path) else sel.add(r.path) }
-                            )
-                            .padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(r.path.substringAfterLast('/'), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(r.path.substringBeforeLast('/') + " • " + df.format(Date(r.mod)), fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Text(Fmt.size(r.size), fontSize = 13.sp)
-                    }
+                    DetRow(r, cat, picked, df,
+                        onClick = { if (sel.isNotEmpty()) { if (picked) sel.remove(r.path) else sel.add(r.path) } else openFile(ctx, File(r.path)) },
+                        onLong = { if (picked) sel.remove(r.path) else sel.add(r.path) })
                 }
             }
         }
@@ -171,11 +150,11 @@ fun DetectorScreen(vm: DetVM = viewModel()) {
 
     if (askDel) {
         fun go(bin: Boolean) {
-            val paths = sel.toSet()
+            val paths = sel.toList()
             askDel = false
             scope.launch {
                 val freed = FileOps.delete(ctx, paths.map { File(it) }, bin)
-                vm.remove(paths); sel.clear()
+                sel.clear(); rev++
                 toast(ctx, "Dibebaskan ${Fmt.size(freed)}")
             }
         }

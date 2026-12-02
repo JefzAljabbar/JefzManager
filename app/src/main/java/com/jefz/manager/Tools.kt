@@ -59,7 +59,7 @@ fun ToolsScreen(openBin: () -> Unit, go: (String) -> Unit) {
                 try { ctx.contentResolver.openInputStream(uri)!!.use { Zip.extract(it, out) } } catch (e: Exception) { -1 }
             }
             busy = false
-            if (n >= 0) { toast(ctx, "Terekstrak $n file"); FileOps.scan(ctx, listOf(out.absolutePath)); go(out.absolutePath) }
+            if (n >= 0) { toast(ctx, "Terekstrak $n file"); FileOps.scan(ctx, listOf(out.absolutePath)); withContext(Dispatchers.IO) { Idx.refresh(out.absolutePath) }; go(out.absolutePath) }
             else toast(ctx, "Gagal (hanya ZIP/APK/JAR)")
         }
     }
