@@ -227,3 +227,21 @@ fun openFile(c: Context, f: File) {
         toast(c, "Tidak bisa membuka: ${e.message}")
     }
 }
+
+object Kinds {
+    val text = setOf(
+        "txt", "md", "json", "xml", "html", "htm", "css", "js", "ts", "kt", "kts", "java", "py", "c", "h", "cpp", "hpp", "cs",
+        "go", "rs", "rb", "php", "sh", "bat", "yml", "yaml", "toml", "ini", "cfg", "conf", "properties", "gradle", "sql", "log",
+        "csv", "tsv", "srt", "lrc", "lua", "swift", "dart", "mq4", "mq5", "mqh", "vcf", "gitignore"
+    )
+    val zip = setOf("zip", "jar", "xapk", "apks", "apkm", "aar")
+    private fun ext(n: String) = n.substringAfterLast('.', "").lowercase()
+    fun isText(n: String) = ext(n) in text
+    fun isZip(n: String) = ext(n) in zip
+}
+
+fun prettyPath(p: String): String {
+    val i = Roots.internal().absolutePath
+    return if (p == i || p.startsWith("$i/")) "Internal" + p.removePrefix(i)
+    else p.replaceFirst(Regex("^/storage/[^/]+"), "SD card")
+}

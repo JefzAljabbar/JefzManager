@@ -122,3 +122,17 @@ object CrashLog {
         return s
     }
 }
+
+/** Ikon berdasarkan nama saja (untuk isi arsip ZIP yang belum berupa file nyata). */
+@Composable
+fun NameIcon(name: String, dir: Boolean, size: Dp = 40.dp) {
+    if (dir) { Badge("📁", Color(0xFFF5B301), size); return }
+    val ext = name.substringAfterLast('.', "").lowercase()
+    when (Cat.ofName(name)) {
+        Cat.AUDIO -> Badge("🎵", Color(0xFF7B1FA2), size)
+        Cat.PHOTO -> Badge("🖼", Color(0xFF26A69A), size)
+        Cat.VIDEO -> Badge("🎬", Color(0xFF5C6BC0), size)
+        Cat.APK -> Badge("APK", Color(0xFF3DDC84), size)
+        else -> Badge(ext.take(4).uppercase().ifEmpty { "FILE" }, extColor(ext), size)
+    }
+}

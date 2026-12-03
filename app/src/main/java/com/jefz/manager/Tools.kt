@@ -66,7 +66,7 @@ fun ToolsScreen(openBin: () -> Unit, go: (String) -> Unit) {
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
-            Card(Modifier.fillMaxWidth().clickable { openBin() }) {
+            GlassCard(Modifier.fillMaxWidth().clickable { openBin() }) {
                 Column(Modifier.padding(14.dp)) {
                     Text("♻ Recycle Bin", fontWeight = FontWeight.Bold)
                     Text(binInfo, fontSize = 12.sp)
@@ -74,7 +74,7 @@ fun ToolsScreen(openBin: () -> Unit, go: (String) -> Unit) {
             }
         }
         item {
-            Card(Modifier.fillMaxWidth().clickable(enabled = !busy) { picker.launch(arrayOf("*/*")) }) {
+            GlassCard(Modifier.fillMaxWidth().clickable(enabled = !busy) { picker.launch(arrayOf("*/*")) }) {
                 Column(Modifier.padding(14.dp)) {
                     Text("🗜 Ekstrak arsip (ZIP / APK / JAR)", fontWeight = FontWeight.Bold)
                     Text(if (busy) "Mengekstrak…" else "Hasil di Download/JefzManager/Extract. Di tab Storage: tahan file → Ekstrak.", fontSize = 12.sp)
@@ -82,7 +82,7 @@ fun ToolsScreen(openBin: () -> Unit, go: (String) -> Unit) {
             }
         }
         item {
-            Card(Modifier.fillMaxWidth().clickable { showApps = !showApps }) {
+            GlassCard(Modifier.fillMaxWidth().clickable { showApps = !showApps }) {
                 Column(Modifier.padding(14.dp)) {
                     Text("📦 Ambil APK dari aplikasi terpasang", fontWeight = FontWeight.Bold)
                     Text("Disimpan ke Download/JefzManager/APK (termasuk split APK).", fontSize = 12.sp)
@@ -90,7 +90,7 @@ fun ToolsScreen(openBin: () -> Unit, go: (String) -> Unit) {
             }
         }
         item {
-            Card(Modifier.fillMaxWidth().clickable {
+            GlassCard(Modifier.fillMaxWidth().clickable {
                 ctx.cacheDir.deleteRecursively()
                 ctx.externalCacheDir?.deleteRecursively()
                 toast(ctx, "Cache JefzManager dibersihkan")

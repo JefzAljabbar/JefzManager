@@ -57,7 +57,7 @@ private fun space(f: File): Space? = try {
 
 @Composable
 private fun SpaceCard(label: String, sp: Space?, onClick: () -> Unit) {
-    Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp).clickable { onClick() }) {
+    GlassCard(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp).clickable { onClick() }) {
         Column(Modifier.padding(16.dp)) {
             Text(label, fontWeight = FontWeight.Bold)
             if (sp == null) {
@@ -89,7 +89,7 @@ private fun loadDir(ctx: Context, dir: File?): List<Ent> {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun BrowserScreen(path: String?, setPath: (String?) -> Unit, openMedia: (String) -> Unit) {
+fun BrowserScreen(path: String?, setPath: (String?) -> Unit, openMedia: (String) -> Unit, openViewer: (String, String) -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val dir = path?.let { File(it) }
@@ -179,13 +179,18 @@ fun BrowserScreen(path: String?, setPath: (String?) -> Unit, openMedia: (String)
 
         if (sel.isNotEmpty()) {
             val chosen = sel.map { File(it) }
-            Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp)) {
-                Text("${sel.size}✔", Modifier.align(Alignment.CenterVertically).padding(horizontal = 6.dp))
+            GlassBar {
+                SelChip(sel.size, ents.size) {
+                    if (sel.size >= ents.size) sel.clear() else { sel.clear(); sel.addAll(ents.map { it.path }) }
+                }
                 TextButton(onClick = { clip = sel.toList(); cut = false; sel.clear() }) { Text("Salin") }
                 TextButton(onClick = { clip = sel.toList(); cut = true; sel.clear() }) { Text("Pindah") }
                 TextButton(onClick = { askDel = true }) { Text("Hapus") }
-                TextButton(onClick = { sel.clear(); sel.addAll(ents.map { it.path }) }) { Text("Semua") }
                 val one = chosen.singleOrNull()
+                if (one != null && one.isFile) {
+                    if (Kinds.isZip(one.name) || one.extension.equals("apk", true)) TextButton(onClick = { openViewer("ZIP", one.absolutePath) }) { Text("Lihat ZIP") }
+                    TextButton(onClick = { openViewer("TEXT", one.absolutePath) }) { Text("Teks") }
+                }
                 if (one != null && one.isFile && one.extension.lowercase() in setOf("zip", "apk", "jar", "xapk", "apks")) {
                     TextButton(onClick = {
                         scope.launch {
@@ -242,6 +247,8 @@ fun BrowserScreen(path: String?, setPath: (String?) -> Unit, openMedia: (String)
                                 if (sel.isNotEmpty()) { if (picked) sel.remove(p) else sel.add(p) }
                                 else if (e.dir) setPath(p)
                                 else if (Cat.ofName(e.name).let { it == Cat.PHOTO || it == Cat.VIDEO }) openMedia(p)
+                                else if (Kinds.isText(e.name)) openViewer("TEXT", p)
+                                else if (Kinds.isZip(e.name)) openViewer("ZIP", p)
                                 else openFile(ctx, File(p))
                             },
                             onLongClick = { if (picked) sel.remove(p) else sel.add(p) }

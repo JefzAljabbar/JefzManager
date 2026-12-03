@@ -1,6 +1,12 @@
 package com.jefz.manager
 
 import android.content.Context
+import android.net.Uri
+import android.view.Gravity
+import android.widget.FrameLayout
+import android.widget.VideoView
+import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -195,8 +201,11 @@ fun SwipeScreen(openBin: () -> Unit, req: String?, onReqDone: () -> Unit, vm: Sw
             "${minOf(vm.idx, vm.items.size)}/${vm.items.size} • Dibersihkan ${Fmt.size(vm.freed)}",
             fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp)
         )
+        vm.cur?.let { c ->
+            Text("📁 " + prettyPath(File(c.path).parent ?: ""), fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
         Text("⬆ geser atas = HAPUS    ⬇ geser bawah = SIMPAN", fontSize = 11.sp)
-        Text("🔍 cubit 2 jari / ketuk 2x = zoom (saat zoom, 1 jari = geser gambar)", fontSize = 10.sp)
+        Text("🔍 foto: cubit 2 jari / ketuk 2x = zoom  •  🎬 video: ketuk = putar/jeda", fontSize = 10.sp)
         Box(Modifier.weight(1f).fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
             val m = vm.cur
             when {
@@ -242,13 +251,26 @@ fun SwipeScreen(openBin: () -> Unit, req: String?, onReqDone: () -> Unit, vm: Sw
     }
 }
 
+private fun fmtTime(ms: Int): String { val t = ms / 1000; return "%d:%02d".format(t / 60, t % 60) }
+
 @Composable
 private fun SwipeCard(m: Media, vm: SwipeVM, app: Context, loader: ImageLoader) {
     var dy by remember(m.path) { mutableFloatStateOf(0f) }
     var scale by remember(m.path) { mutableFloatStateOf(1f) }
     var off by remember(m.path) { mutableStateOf(Offset.Zero) }
+    var videoOn by remember(m.path) { mutableStateOf(false) }
+    var vv by remember(m.path) { mutableStateOf<VideoView?>(null) }
+    var pos by remember(m.path) { mutableIntStateOf(0) }
+    var dur by remember(m.path) { mutableIntStateOf(1) }
+    var isPlay by remember(m.path) { mutableStateOf(false) }
     val thr = with(LocalDensity.current) { 110.dp.toPx() }
     LaunchedEffect(vm.busy) { if (!vm.busy) dy = 0f }
+    LaunchedEffect(videoOn, vv) {
+        while (videoOn) {
+            vv?.let { pos = it.currentPosition; dur = maxOf(1, it.duration); isPlay = it.isPlaying }
+            delay(250)
+        }
+    }
     val a = (abs(dy) / thr).coerceIn(0f, 1f)
 
     Box(
@@ -256,39 +278,46 @@ private fun SwipeCard(m: Media, vm: SwipeVM, app: Context, loader: ImageLoader) 
             .offset { IntOffset(0, dy.roundToInt()) }
             .clip(RoundedCornerShape(16.dp))
             .background(Color(0xFF111111))
-            // ketuk 2x = zoom in/out, ketuk 1x pada video = putar
+            // foto: ketuk 2x = zoom. video: ketuk = putar / jeda
             .pointerInput(m.path) {
                 detectTapGestures(
-                    onDoubleTap = { if (scale > 1f) { scale = 1f; off = Offset.Zero } else scale = 2.5f },
-                    onTap = { if (m.video) openFile(app, File(m.path)) }
+                    onDoubleTap = { if (!m.video) { if (scale > 1f) { scale = 1f; off = Offset.Zero } else scale = 2.5f } },
+                    onTap = {
+                        if (m.video) {
+                            if (!videoOn) videoOn = true
+                            else vv?.let { if (it.isPlaying) it.pause() else it.start() }
+                        }
+                    }
                 )
             }
-            // 2 jari = zoom/geser; 1 jari saat tidak zoom = swipe atas/bawah; 1 jari saat zoom = geser gambar
+            // 2 jari = zoom/geser (foto); 1 jari = swipe atas/bawah, atau geser gambar saat zoom
             .pointerInput(m.path) {
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false)
                     do {
                         val ev = awaitPointerEvent()
-                        val pressed = ev.changes.count { it.pressed }
-                        if (pressed >= 2 || scale > 1f) {
-                            dy = 0f
-                            val z = ev.calculateZoom()
-                            val pan = ev.calculatePan()
-                            if (z != 1f || pan != Offset.Zero) {
-                                val ns = (scale * z).coerceIn(1f, 6f)
-                                scale = ns
-                                if (ns > 1f) {
-                                    val mx = size.width * (ns - 1f) / 2f
-                                    val my = size.height * (ns - 1f) / 2f
-                                    off = Offset((off.x + pan.x).coerceIn(-mx, mx), (off.y + pan.y).coerceIn(-my, my))
-                                } else off = Offset.Zero
-                                ev.changes.forEach { if (it.positionChanged()) it.consume() }
-                            }
-                        } else if (pressed == 1) {
-                            val d = ev.calculatePan().y
-                            if (d != 0f) {
-                                dy += d
-                                ev.changes.forEach { if (it.positionChanged()) it.consume() }
+                        if (ev.changes.none { it.isConsumed }) {
+                            val pressed = ev.changes.count { it.pressed }
+                            if (!m.video && (pressed >= 2 || scale > 1f)) {
+                                dy = 0f
+                                val z = ev.calculateZoom()
+                                val pan = ev.calculatePan()
+                                if (z != 1f || pan != Offset.Zero) {
+                                    val ns = (scale * z).coerceIn(1f, 6f)
+                                    scale = ns
+                                    if (ns > 1f) {
+                                        val mx = size.width * (ns - 1f) / 2f
+                                        val my = size.height * (ns - 1f) / 2f
+                                        off = Offset((off.x + pan.x).coerceIn(-mx, mx), (off.y + pan.y).coerceIn(-my, my))
+                                    } else off = Offset.Zero
+                                    ev.changes.forEach { if (it.positionChanged()) it.consume() }
+                                }
+                            } else if (pressed == 1) {
+                                val d = ev.calculatePan().y
+                                if (d != 0f) {
+                                    dy += d
+                                    ev.changes.forEach { if (it.positionChanged()) it.consume() }
+                                }
                             }
                         }
                     } while (ev.changes.any { it.pressed })
@@ -300,15 +329,54 @@ private fun SwipeCard(m: Media, vm: SwipeVM, app: Context, loader: ImageLoader) 
                 }
             }
     ) {
-        AsyncImage(
-            model = ImageRequest.Builder(app).data(File(m.path)).size(2400).build(),
-            contentDescription = null, imageLoader = loader,
-            contentScale = ContentScale.Fit,
-            modifier = Modifier.fillMaxSize().graphicsLayer {
-                scaleX = scale; scaleY = scale; translationX = off.x; translationY = off.y
+        val zoomMod = Modifier.fillMaxSize().graphicsLayer {
+            scaleX = scale; scaleY = scale; translationX = off.x; translationY = off.y
+        }
+        if (videoOn) {
+            AndroidView(
+                factory = { c ->
+                    val v = VideoView(c)
+                    v.isClickable = false
+                    v.isFocusable = false
+                    v.setVideoURI(Uri.fromFile(File(m.path)))
+                    v.setOnPreparedListener { mp -> mp.isLooping = true; v.start() }
+                    v.setOnErrorListener { _, _, _ ->
+                        toast(app, "Format video ini tidak didukung pemutar internal")
+                        videoOn = false
+                        true
+                    }
+                    vv = v
+                    FrameLayout(c).apply {
+                        addView(v, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER))
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+            DisposableEffect(Unit) { onDispose { try { vv?.stopPlayback() } catch (e: Exception) { } } }
+            Row(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = 32.dp)
+                    .background(Color(0x99000000), RoundedCornerShape(12.dp)),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    if (isPlay) "⏸" else "▶", fontSize = 22.sp, color = Color.White,
+                    modifier = Modifier.clickable { vv?.let { if (it.isPlaying) it.pause() else it.start() } }.padding(10.dp)
+                )
+                Slider(
+                    value = pos.toFloat().coerceIn(0f, dur.toFloat()),
+                    onValueChange = { pos = it.toInt(); vv?.seekTo(it.toInt()) },
+                    valueRange = 0f..dur.toFloat(), modifier = Modifier.weight(1f)
+                )
+                Text("${fmtTime(pos)}/${fmtTime(dur)}", fontSize = 11.sp, color = Color.White, modifier = Modifier.padding(end = 10.dp))
             }
-        )
-        if (m.video) Text("▶", fontSize = 56.sp, color = Color.White, modifier = Modifier.align(Alignment.Center))
+        } else {
+            AsyncImage(
+                model = ImageRequest.Builder(app).data(File(m.path)).size(2400).build(),
+                contentDescription = null, imageLoader = loader,
+                contentScale = ContentScale.Fit, modifier = zoomMod
+            )
+            if (m.video) Text("▶", fontSize = 56.sp, color = Color.White, modifier = Modifier.align(Alignment.Center))
+        }
         if (dy < 0f) Box(Modifier.fillMaxSize().background(Color.Red.copy(alpha = 0.4f * a)), contentAlignment = Alignment.Center) {
             Text("🗑 HAPUS", fontSize = 32.sp, color = Color.White, fontWeight = FontWeight.Bold)
         } else if (dy > 0f) Box(Modifier.fillMaxSize().background(Color(0xFF16A34A).copy(alpha = 0.4f * a)), contentAlignment = Alignment.Center) {

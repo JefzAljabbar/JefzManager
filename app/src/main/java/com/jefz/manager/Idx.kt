@@ -25,10 +25,25 @@ private fun mkIdx(db: SQLiteDatabase) {
     db.execSQL("CREATE INDEX IF NOT EXISTS i_cat ON f(cat,size)")
 }
 
-private class IdxHelper(c: Context) : SQLiteOpenHelper(c, "index.db", null, 1) {
+private fun mkTags(db: SQLiteDatabase) {
+    db.execSQL("CREATE TABLE IF NOT EXISTS t(path TEXT PRIMARY KEY, mtime INTEGER NOT NULL, tag INTEGER NOT NULL)")
+}
+
+private const val SHOT = "(f.parent LIKE '%/screenshot%' OR f.name LIKE 'screenshot%' OR f.name LIKE 'screen%shot%')"
+private const val CAM = "(f.parent LIKE '%/DCIM%' AND NOT $SHOT)"
+private const val WA = "f.parent LIKE '%WhatsApp%'"
+private const val TG = "f.parent LIKE '%Telegram%'"
+private const val DL = "f.parent LIKE '%/Download%'"
+private const val SOC = "(f.parent LIKE '%Instagram%' OR f.parent LIKE '%Facebook%' OR f.parent LIKE '%TikTok%' OR f.parent LIKE '%Snapchat%' OR f.parent LIKE '%Twitter%' OR f.parent LIKE '%Pinterest%')"
+val PHOTO_SUBS = listOf(
+    "ALL" to "Semua", "SHOT" to "📱 Screenshot", "CHART" to "📈 Chart Trading", "FACE" to "🙂 Foto Orang",
+    "CAM" to "📷 Kamera", "WA" to "💬 WhatsApp", "TG" to "✈ Telegram", "SOC" to "🌐 Sosmed", "DL" to "⬇ Download", "OTHER" to "🗂 Lainnya"
+)
+
+private class IdxHelper(c: Context) : SQLiteOpenHelper(c, "index.db", null, 2) {
     override fun onConfigure(db: SQLiteDatabase) { db.enableWriteAheadLogging() }
-    override fun onCreate(db: SQLiteDatabase) { db.execSQL("CREATE TABLE f$SCHEMA"); mkIdx(db) }
-    override fun onUpgrade(db: SQLiteDatabase, o: Int, n: Int) {}
+    override fun onCreate(db: SQLiteDatabase) { db.execSQL("CREATE TABLE f$SCHEMA"); mkIdx(db); mkTags(db) }
+    override fun onUpgrade(db: SQLiteDatabase, o: Int, n: Int) { mkTags(db) }
 }
 
 private class Fr(val path: String, val names: Array<String>, val mtime: Long) {
@@ -251,6 +266,62 @@ object Idx {
             }
             version++
         } catch (t: Throwable) { error = t.message }
+    }
+
+    // ---------- foto: subkategori & tag hasil analisis ----------
+    private fun photoCond(sub: String): String = when (sub) {
+        "SHOT" -> SHOT
+        "CAM" -> CAM
+        "WA" -> WA
+        "TG" -> TG
+        "DL" -> DL
+        "SOC" -> SOC
+        "CHART" -> "(COALESCE(t.tag,0) & 1) != 0"
+        "FACE" -> "(COALESCE(t.tag,0) & 2) != 0"
+        "OTHER" -> "NOT ($SHOT OR $CAM OR $WA OR $TG OR $DL OR $SOC)"
+        else -> "1=1"
+    }
+
+    private const val PJOIN = "FROM f LEFT JOIN t ON t.path = f.parent || '/' || f.name"
+
+    fun photoFiles(sub: String, v: Vol, o: String, limit: Int): List<Rec> {
+        val ob = when (o) { "NEW" -> "f.mtime DESC"; "NAME" -> "f.name COLLATE NOCASE"; else -> "f.size DESC" }
+        return rows(
+            "SELECT f.parent,f.name,f.size,f.mtime $PJOIN WHERE f.dir=0 AND f.cat=${Cat.PHOTO.ordinal} AND f.v IN (${vl(v)}) " +
+                "AND f.parent NOT LIKE '%/Android/data/${app.packageName}%' AND ${photoCond(sub)} ORDER BY $ob LIMIT $limit"
+        ) { Rec(it.getString(0), it.getString(1), false, it.getLong(2), it.getLong(3), 0) }.distinctBy { it.path }
+    }
+
+    fun photoCounts(v: Vol): Map<String, Int> {
+        val keys = PHOTO_SUBS.map { it.first }.filter { it != "ALL" }
+        val sums = keys.joinToString(",") { "SUM(CASE WHEN ${photoCond(it)} THEN 1 ELSE 0 END)" }
+        val r = rows(
+            "SELECT COUNT(*),$sums $PJOIN WHERE f.dir=0 AND f.cat=${Cat.PHOTO.ordinal} AND f.v IN (${vl(v)}) " +
+                "AND f.parent NOT LIKE '%/Android/data/${app.packageName}%'"
+        ) { c -> listOf(c.getInt(0)) + keys.indices.map { c.getInt(it + 1) } }.firstOrNull() ?: return emptyMap()
+        return mapOf("ALL" to r[0]) + keys.mapIndexed { i, k -> k to r[i + 1] }
+    }
+
+    fun untaggedCount(): Int =
+        rows("SELECT COUNT(*) $PJOIN WHERE f.dir=0 AND f.cat=${Cat.PHOTO.ordinal} AND f.size>15000 AND t.path IS NULL") { it.getInt(0) }.firstOrNull() ?: 0
+
+    fun untagged(limit: Int): List<Rec> =
+        rows("SELECT f.parent,f.name,f.size,f.mtime $PJOIN WHERE f.dir=0 AND f.cat=${Cat.PHOTO.ordinal} AND f.size>15000 AND t.path IS NULL LIMIT $limit") {
+            Rec(it.getString(0), it.getString(1), false, it.getLong(2), it.getLong(3), 0)
+        }
+
+    fun putTags(batch: List<Triple<String, Long, Int>>) {
+        synchronized(wlock) {
+            db.beginTransaction()
+            try {
+                val st = db.compileStatement("INSERT OR REPLACE INTO t(path,mtime,tag) VALUES(?,?,?)")
+                for (b in batch) {
+                    st.clearBindings(); st.bindString(1, b.first); st.bindLong(2, b.second); st.bindLong(3, b.third.toLong()); st.executeInsert()
+                }
+                st.close()
+                db.setTransactionSuccessful()
+            } finally { db.endTransaction() }
+        }
     }
 
     fun refreshOnce(path: String) {

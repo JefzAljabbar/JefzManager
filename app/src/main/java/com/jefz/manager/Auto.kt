@@ -34,6 +34,8 @@ private val FORCE = listOf("Force stop", "Paksa berhenti", "Berhenti paksa", "He
 private val OKTXT = listOf("OK", "Force stop", "Paksa berhenti", "Ya", "Berhenti")
 private val STORAGE = listOf("Storage & cache", "Penyimpanan & cache", "Penyimpanan", "Storage", "Memori")
 private val CACHE = listOf("Clear cache", "Hapus cache", "Bersihkan cache", "Kosongkan cache")
+private val CLEARDATA = listOf("Clear storage", "Clear data", "Clear all data", "Hapus penyimpanan", "Hapus data", "Hapus semua data", "Kosongkan penyimpanan")
+private val CONFIRM = listOf("OK", "Delete", "Hapus", "Ya", "Clear", "Hapus data")
 
 /**
  * Otomasi lewat Accessibility: buka Info Aplikasi tiap app -> klik Clear cache -> klik Force stop.
@@ -49,9 +51,9 @@ class JefzAccessibilityService : AccessibilityService() {
             return s.contains(ctx.packageName + "/")
         }
 
-        fun start(pkgs: List<String>, stop: Boolean, cache: Boolean): Boolean {
+        fun start(pkgs: List<String>, stop: Boolean, cache: Boolean, data: Boolean = false): Boolean {
             val i = inst ?: return false
-            i.begin(pkgs, stop, cache)
+            i.begin(pkgs, stop, cache, data)
             return true
         }
 
@@ -70,12 +72,12 @@ class JefzAccessibilityService : AccessibilityService() {
         return super.onUnbind(intent)
     }
 
-    fun begin(pkgs: List<String>, stop: Boolean, cache: Boolean) {
+    fun begin(pkgs: List<String>, stop: Boolean, cache: Boolean, data: Boolean) {
         job?.cancel()
-        job = scope.launch { runJob(pkgs, stop, cache) }
+        job = scope.launch { runJob(pkgs, stop, cache, data) }
     }
 
-    private suspend fun runJob(pkgs: List<String>, stop: Boolean, cache: Boolean) {
+    private suspend fun runJob(pkgs: List<String>, stop: Boolean, cache: Boolean, data: Boolean) {
         var done = 0
         for ((i, p) in pkgs.withIndex()) {
             if (i > 0 && rootInActiveWindow?.packageName == packageName) {
@@ -99,6 +101,19 @@ class JefzAccessibilityService : AccessibilityService() {
                         delay(600)
                     }
                 }
+            }
+            if (data) {
+                var opened = false
+                if (!findClick(CLEARDATA)) {
+                    if (waitClick(STORAGE, 1500)) {
+                        opened = true
+                        delay(700)
+                        waitClick(CLEARDATA, 1500)
+                    }
+                }
+                delay(500)
+                waitClick(CONFIRM, 2000)
+                if (opened) { delay(500); performGlobalAction(GLOBAL_ACTION_BACK); delay(600) }
             }
             if (stop) {
                 if (waitClick(FORCE, 1500)) {
@@ -158,7 +173,7 @@ fun AutoScreen() {
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
-            Card(Modifier.fillMaxWidth()) {
+            GlassCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(12.dp)) {
                     Text("Layanan aksesibilitas: ${if (accOn) "AKTIF ✅" else "MATI ❌"}", fontWeight = FontWeight.Bold)
                     if (!accOn) {
